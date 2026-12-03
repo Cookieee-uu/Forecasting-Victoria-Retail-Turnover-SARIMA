@@ -102,9 +102,9 @@ rmarkdown::render("VIC_Retail_Turnover_Final_Report.Rmd")
 
 Group members listed on the final report:
 
+- Kieu Hoang Anh
 - Cao Tho Truong Dat
 - Nguyen Viet Long
-- Kieu Hoang Anh
 
 Each member's contribution is listed as one third in the report.
 
