@@ -1,0 +1,950 @@
+---
+title: "Forecasting Victoria Retail Turnover Using SARIMA Models"
+subtitle: "MATH1318 Time Series Analysis Final Project"
+author: "Student Name / Group Name"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    theme: flatly
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    toc_depth: 3
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  results = "markup",
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 9,
+  fig.height = 5.5
+)
+```
+
+# Introduction
+
+This project investigates monthly retail turnover in Victoria, Australia. The aim is to identify a suitable seasonal ARIMA model and forecast retail turnover for the next 10 months. The data are monthly observations from January 2015 to December 2024.
+
+The research question is:
+
+> What is the most suitable SARIMA model for forecasting Victoria monthly retail turnover for the next 10 months?
+
+Retail turnover is expected to show strong annual seasonality due to recurring shopping patterns such as Christmas and end-of-year retail activity. Therefore, SARIMA modelling is appropriate for this dataset.
+
+# Libraries and Helper Functions
+
+```{r libraries}
+rm(list = ls())
+
+library(dplyr)
+library(magrittr)
+library(readr)
+library(tidyverse)
+library(tidyr)
+library(ggplot2)
+library(knitr)
+
+library(TSA)
+library(fUnitRoots)
+library(lmtest)
+library(tseries)
+library(forecast)
+library(FitAR)
+```
+
+```{r helper-functions}
+sort.score <- function(x, score = c("bic", "aic")){
+  if (score == "aic"){
+    x[with(x, order(AIC)),]
+  } else if (score == "bic") {
+    x[with(x, order(BIC)),]
+  } else {
+    warning('score only accepts valid arguments: "aic" or "bic"')
+  }
+}
+
+helper <- function(class = c("acf", "pacf"), ...) {
+  params <- match.call(expand.dots = TRUE)
+  params <- as.list(params)[-1]
+
+  if (class == "acf") {
+    acf_values <- do.call(acf, c(params, list(plot = FALSE)))
+  } else if (class == "pacf") {
+    acf_values <- do.call(pacf, c(params, list(plot = FALSE)))
+  }
+
+  acf_data <- data.frame(
+    Lag = as.numeric(acf_values$lag),
+    ACF = as.numeric(acf_values$acf)
+  )
+
+  seasonal_lags <- acf_data$Lag %% 1 == 0
+
+  if (class == "acf") {
+    do.call(acf, c(params, list(plot = TRUE)))
+  } else if (class == "pacf") {
+    do.call(pacf, c(params, list(plot = TRUE)))
+  }
+
+  for (i in which(seasonal_lags)) {
+    segments(x0 = acf_data$Lag[i],
+             y0 = 0,
+             x1 = acf_data$Lag[i],
+             y1 = acf_data$ACF[i],
+             col = "red")
+  }
+}
+
+seasonal_acf <- function(...) {
+  helper(class = "acf", ...)
+}
+
+seasonal_pacf <- function(...) {
+  helper(class = "pacf", ...)
+}
+
+residual.analysis <- function(model, std = TRUE, start = 2,
+                              class = c("ARIMA", "GARCH", "ARMA-GARCH", "fGARCH")[1]){
+  if (class == "ARIMA"){
+    if (std == TRUE){
+      res.model <- rstandard(model)
+    } else {
+      res.model <- residuals(model)
+    }
+  } else if (class == "GARCH"){
+    res.model <- model$residuals[start:model$n.used]
+  } else if (class == "ARMA-GARCH"){
+    res.model <- model@fit$residuals
+  } else if (class == "fGARCH"){
+    res.model <- model@residuals
+  } else {
+    stop("The argument 'class' must be either 'ARIMA' or 'GARCH'")
+  }
+
+  par(mfrow = c(3,2))
+
+  plot(res.model,
+       type = "o",
+       ylab = "Standardised Residuals",
+       main = "Time Series Plot of Standardised Residuals")
+  abline(h = 0, col = "red")
+  grid()
+
+  hist(res.model,
+       main = "Histogram of Standardised Residuals",
+       xlab = "Standardised Residuals",
+       col = "lightblue")
+
+  qqnorm(res.model,
+         main = "Normal Q-Q Plot of Standardised Residuals")
+  qqline(res.model, col = "red", lwd = 2)
+
+  seasonal_acf(res.model,
+               main = "ACF of Standardised Residuals")
+
+  print(shapiro.test(res.model))
+
+  LBQPlot(res.model,
+          lag.max = 30,
+          StartLag = 1,
+          k = 0,
+          SquaredQ = FALSE)
+
+  par(mfrow = c(1,1))
+}
+```
+
+# Data Understanding
+
+```{r data-understanding}
+turnover_data <- read_csv("~/Desktop/Time Series Ana/Asm 3/Turnover_Victoria_Total_Industry.csv")
+
+turnover_data
+class(turnover_data)
+str(turnover_data)
+dim(turnover_data)
+names(turnover_data)
+
+anyNA(turnover_data)
+sum(is.na(turnover_data))
+summary(turnover_data)
+```
+
+The dataset is clean and contains no missing values. The main variable used for modelling is `Retail_Turnover`.
+
+# Time Series Preparation
+
+```{r time-series-preparation}
+turnover_ts <- ts(turnover_data$Retail_Turnover,
+                  start = c(2015, 1),
+                  frequency = 12)
+
+turnover_ts
+class(turnover_ts)
+```
+
+```{r summary-statistics}
+n <- length(turnover_ts)
+mean_ts <- mean(turnover_ts)
+median_ts <- median(turnover_ts)
+sd_ts <- sd(turnover_ts)
+min_ts <- min(turnover_ts)
+max_ts <- max(turnover_ts)
+range_ts <- max_ts - min_ts
+Q1_ts <- quantile(turnover_ts, 0.25)
+Q3_ts <- quantile(turnover_ts, 0.75)
+
+ts_summary <- data.frame(
+  Statistic = c("n", "Mean", "Median", "SD", "Min", "Max", "Range", "Q1", "Q3"),
+  Value = c(n, mean_ts, median_ts, sd_ts, min_ts, max_ts, range_ts, Q1_ts, Q3_ts)
+)
+
+kable(ts_summary,
+      caption = "Retail Turnover (Victoria Total Industry) - Time Series Summary Statistics")
+```
+
+# Exploratory Time Series Analysis
+
+```{r time-series-plot}
+plot(turnover_ts,
+     main = "Time Series Plot of Victoria Retail Turnover",
+     type = "o",
+     xlab = "Year",
+     ylab = "Retail Turnover",
+     lwd = 2)
+grid()
+```
+
+The plot suggests an upward trend and strong recurring annual seasonal fluctuations. The amplitude of seasonal peaks also increases over time, suggesting that a variance-stabilising transformation may be useful.
+
+# Lag Analysis
+
+```{r lag-1-analysis}
+y <- turnover_ts
+x <- zlag(turnover_ts)
+index <- 2:length(x)
+
+cor(y[index], x[index])
+
+df_lag <- data.frame(
+  Prev = x[index],
+  Curr = y[index]
+)
+
+ggplot(df_lag, aes(x = Prev, y = Curr)) +
+  geom_point(color = "black", size = 2) +
+  geom_smooth(method = "lm", color = "red", se = FALSE) +
+  labs(title = "Lag-1 Plot of Victoria Retail Turnover",
+       x = "Previous Month Retail Turnover",
+       y = "Current Month Retail Turnover") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r lag-2-analysis}
+x2 <- zlag(zlag(turnover_ts))
+index2 <- 3:length(x2)
+
+cor(y[index2], x2[index2])
+
+df_lag2 <- data.frame(
+  Prev = x2[index2],
+  Curr = y[index2]
+)
+
+ggplot(df_lag2, aes(x = Prev, y = Curr)) +
+  geom_point(color = "blue", size = 2) +
+  geom_smooth(method = "lm", color = "red", se = FALSE) +
+  labs(title = "Lag-2 Plot of Victoria Retail Turnover",
+       x = "Retail Turnover Two Months Earlier",
+       y = "Current Month Retail Turnover") +
+  theme_minimal() +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+The lag plots indicate strong serial dependence. This supports the use of ARIMA/SARIMA modelling rather than treating observations as independent.
+
+# Initial Stationarity and Normality Checks
+
+```{r original-acf-pacf}
+par(mfrow = c(1,2))
+seasonal_acf(turnover_ts,
+             lag.max = 100,
+             main = "ACF of Original Retail Turnover")
+seasonal_pacf(turnover_ts,
+              lag.max = 100,
+              main = "PACF of Original Retail Turnover")
+par(mfrow = c(1,1))
+```
+
+The original ACF decays slowly and has seasonal patterns, indicating nonstationarity and strong annual seasonality.
+
+```{r unit-root-original}
+adf.test(turnover_ts)
+pp.test(turnover_ts)
+```
+
+```{r normality-original}
+hist(turnover_ts,
+     main = "Histogram of Original Retail Turnover",
+     xlab = "Retail Turnover",
+     col = "lightblue",
+     breaks = 10)
+lines(density(turnover_ts), col = "red", lwd = 2)
+
+qqnorm(turnover_ts,
+       main = "Q-Q Plot of Original Retail Turnover")
+qqline(turnover_ts, col = "red", lwd = 2)
+
+shapiro.test(turnover_ts)
+```
+
+# Transformation Checks
+
+## Box-Cox Transformation
+
+```{r box-cox-transformation}
+turnover_BC <- BoxCox.ar(y = turnover_ts, lambda = seq(-2, 2, 0.01))
+turnover_BC$ci
+
+lambda <- turnover_BC$lambda[which(max(turnover_BC$loglike) == turnover_BC$loglike)]
+lambda
+
+turnoverTS_BC <- (turnover_ts^lambda - 1) / lambda
+
+plot(turnoverTS_BC,
+     type = "o",
+     main = "Box-Cox Transformed Victoria Retail Turnover",
+     ylab = "Box-Cox Transformed Turnover",
+     xlab = "Year")
+grid()
+```
+
+```{r box-cox-normality-stationarity}
+qqnorm(turnoverTS_BC,
+       main = "Q-Q Plot of Box-Cox Transformed Series")
+qqline(turnoverTS_BC, col = "red", lwd = 2)
+
+shapiro.test(turnoverTS_BC)
+adf.test(turnoverTS_BC)
+```
+
+```{r original-vs-box-cox}
+par(mfrow = c(2,1))
+
+plot(turnover_ts,
+     type = "o",
+     main = "Original Victoria Retail Turnover",
+     xlab = "Year",
+     ylab = "Retail Turnover")
+grid()
+
+plot(turnoverTS_BC,
+     type = "o",
+     main = "Box-Cox Transformed Victoria Retail Turnover",
+     xlab = "Year",
+     ylab = "Box-Cox Transformed Turnover")
+grid()
+
+par(mfrow = c(1,1))
+```
+
+## Log Transformation
+
+```{r log-transformation}
+log_turnover_ts <- log(turnover_ts)
+
+plot(log_turnover_ts,
+     type = "o",
+     main = "Log-Transformed Victoria Retail Turnover",
+     xlab = "Year",
+     ylab = "Log(Retail Turnover)")
+grid()
+```
+
+```{r log-normality-stationarity}
+qqnorm(log_turnover_ts,
+       main = "Q-Q Plot of Log-Transformed Series")
+qqline(log_turnover_ts, col = "red", lwd = 2)
+
+shapiro.test(log_turnover_ts)
+adf.test(log_turnover_ts)
+```
+
+```{r original-vs-log}
+par(mfrow = c(2,1))
+
+plot(turnover_ts,
+     type = "o",
+     main = "Original Victoria Retail Turnover",
+     xlab = "Year",
+     ylab = "Retail Turnover")
+grid()
+
+plot(log_turnover_ts,
+     type = "o",
+     main = "Log-Transformed Victoria Retail Turnover",
+     xlab = "Year",
+     ylab = "Log(Retail Turnover)")
+grid()
+
+par(mfrow = c(1,1))
+```
+
+# Differencing and Preliminary SARIMA Identification
+
+This section follows a stepwise SARIMA identification strategy. First, seasonal differencing is applied. Then, based on the residual ACF and PACF, a seasonal MA component is added. Since the residuals still show a slowly decaying pattern, first differencing is then included to remove the remaining trend.
+
+## Seasonal Differencing Only
+
+The first preliminary model is SARIMA(0,0,0)x(0,1,0)[12]. This applies seasonal differencing only.
+
+```{r m1-seasonal-differencing}
+m1.turnover <- Arima(turnover_ts,
+                     order = c(0,0,0),
+                     seasonal = list(order = c(0,1,0), period = 12))
+
+res.m1 <- residuals(m1.turnover)
+
+par(mfrow = c(1,1))
+plot(res.m1,
+     type = "o",
+     xlab = "Time",
+     ylab = "Residuals",
+     main = "Residuals after Seasonal Differencing")
+grid()
+
+par(mfrow = c(1,2))
+seasonal_acf(res.m1,
+             lag.max = 48,
+             main = "ACF after Seasonal Differencing")
+seasonal_pacf(res.m1,
+              lag.max = 48,
+              main = "PACF after Seasonal Differencing")
+par(mfrow = c(1,1))
+```
+
+The residual ACF and PACF suggest that a seasonal MA(1) component is appropriate because the seasonal pattern remains visible in the ACF, while the seasonal PACF does not indicate a strong seasonal AR component.
+
+## Adding Seasonal MA(1)
+
+The second preliminary model is SARIMA(0,0,0)x(0,1,1)[12].
+
+```{r m2-seasonal-ma}
+m2.turnover <- Arima(turnover_ts,
+                     order = c(0,0,0),
+                     seasonal = list(order = c(0,1,1), period = 12))
+
+res.m2 <- residuals(m2.turnover)
+
+plot(res.m2,
+     type = "o",
+     xlab = "Time",
+     ylab = "Residuals",
+     main = "Residuals from SARIMA(0,0,0)(0,1,1)[12]")
+grid()
+
+par(mfrow = c(1,2))
+seasonal_acf(res.m2,
+             lag.max = 36,
+             main = "ACF of Residuals from SARIMA(0,0,0)(0,1,1)[12]")
+seasonal_pacf(res.m2,
+              lag.max = 36,
+              main = "PACF of Residuals from SARIMA(0,0,0)(0,1,1)[12]")
+par(mfrow = c(1,1))
+```
+
+After adding the seasonal MA(1) component, the residual ACF still shows a slowly decaying pattern with strong positive autocorrelation at lag 1. This suggests that non-seasonal trend remains, so first differencing is added.
+
+## Adding First Differencing and Seasonal MA(1)
+
+The third preliminary model is SARIMA(0,1,0)x(0,1,1)[12].
+
+```{r m3-first-diff-seasonal-ma}
+m3.turnover <- Arima(turnover_ts,
+                     order = c(0,1,0),
+                     seasonal = list(order = c(0,1,1), period = 12))
+
+res.m3 <- residuals(m3.turnover)
+
+plot(res.m3,
+     type = "o",
+     xlab = "Time",
+     ylab = "Residuals",
+     main = "Residuals from SARIMA(0,1,0)(0,1,1)[12]")
+grid()
+
+par(mfrow = c(1,2))
+seasonal_acf(res.m3,
+             lag.max = 36,
+             main = "ACF of Residuals from SARIMA(0,1,0)(0,1,1)[12]")
+seasonal_pacf(res.m3,
+              lag.max = 36,
+              main = "PACF of Residuals from SARIMA(0,1,0)(0,1,1)[12]")
+par(mfrow = c(1,1))
+
+adf.test(res.m3)
+pp.test(res.m3)
+```
+
+This model is used as the main basis for EACF and BIC order identification. Instead of using a very high-order model that captures nearly all autocorrelation, this earlier model is used to specify a reasonable set of possible models.
+
+## Preliminary Higher-Order SARIMA Model
+
+A higher-order preliminary model is tested as a diagnostic check.
+
+```{r m4-preliminary-higher-order}
+m4.turnover <- Arima(turnover_ts,
+                     order = c(3,1,5),
+                     seasonal = list(order = c(0,1,1), period = 12))
+
+res.m4 <- residuals(m4.turnover)
+
+plot(res.m4,
+     type = "o",
+     xlab = "Time",
+     ylab = "Residuals",
+     main = "Residuals from SARIMA(3,1,5)(0,1,1)[12]")
+grid()
+
+par(mfrow = c(1,2))
+seasonal_acf(res.m4,
+             lag.max = 36,
+             main = "ACF of Residuals from SARIMA(3,1,5)(0,1,1)[12]")
+seasonal_pacf(res.m4,
+              lag.max = 36,
+              main = "PACF of Residuals from SARIMA(3,1,5)(0,1,1)[12]")
+par(mfrow = c(1,1))
+```
+
+## EACF and BIC Search
+
+```{r eacf-bic-search}
+eacf(res.m3)
+
+bic_table <- armasubsets(y = res.m3,
+                         nar = 10,
+                         nma = 10,
+                         y.name = "P",
+                         ar.method = "ols")
+plot(bic_table)
+```
+
+The EACF suggests possible ARMA orders such as (0,4), (0,5), (1,4), and (1,5). The BIC search plot further suggests AR orders around 1 and 4, and MA orders around 4 and 8. Therefore, the following seven SARIMA candidate models are tested:
+
+- SARIMA(0,1,4)x(0,1,1)[12]
+- SARIMA(0,1,5)x(0,1,1)[12]
+- SARIMA(1,1,4)x(0,1,1)[12]
+- SARIMA(1,1,5)x(0,1,1)[12]
+- SARIMA(1,1,8)x(0,1,1)[12]
+- SARIMA(4,1,8)x(0,1,1)[12]
+- SARIMA(4,1,4)x(0,1,1)[12]
+
+# SARIMA Models: ML, CSS and CSS-ML Estimation
+
+The seven candidate models are estimated using ML, CSS, and CSS-ML. For each model, coefficient significance and residual diagnostics are examined.
+
+```{r model-setup}
+y <- turnover_ts
+```
+
+## SARIMA(0,1,4)x(0,1,1)[12]
+
+```{r sarima-014}
+m5_014.turnover_ML <- Arima(y, order = c(0,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_014.turnover_ML))
+residual.analysis(m5_014.turnover_ML)
+
+m5_014.turnover_CSS <- Arima(y, order = c(0,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_014.turnover_CSS))
+residual.analysis(m5_014.turnover_CSS)
+
+m5_014.turnover_CSSML <- Arima(y, order = c(0,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_014.turnover_CSSML))
+residual.analysis(m5_014.turnover_CSSML)
+```
+
+## SARIMA(0,1,5)x(0,1,1)[12]
+
+```{r sarima-015}
+m5_015.turnover_ML <- Arima(y, order = c(0,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_015.turnover_ML))
+residual.analysis(m5_015.turnover_ML)
+
+m5_015.turnover_CSS <- Arima(y, order = c(0,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_015.turnover_CSS))
+residual.analysis(m5_015.turnover_CSS)
+
+m5_015.turnover_CSSML <- Arima(y, order = c(0,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_015.turnover_CSSML))
+residual.analysis(m5_015.turnover_CSSML)
+```
+
+## SARIMA(1,1,4)x(0,1,1)[12]
+
+```{r sarima-114}
+m5_114.turnover_ML <- Arima(y, order = c(1,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_114.turnover_ML))
+residual.analysis(m5_114.turnover_ML)
+
+m5_114.turnover_CSS <- Arima(y, order = c(1,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_114.turnover_CSS))
+residual.analysis(m5_114.turnover_CSS)
+
+m5_114.turnover_CSSML <- Arima(y, order = c(1,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_114.turnover_CSSML))
+residual.analysis(m5_114.turnover_CSSML)
+```
+
+## SARIMA(1,1,5)x(0,1,1)[12]
+
+```{r sarima-115}
+m5_115.turnover_ML <- Arima(y, order = c(1,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_115.turnover_ML))
+residual.analysis(m5_115.turnover_ML)
+
+m5_115.turnover_CSS <- Arima(y, order = c(1,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_115.turnover_CSS))
+residual.analysis(m5_115.turnover_CSS)
+
+m5_115.turnover_CSSML <- Arima(y, order = c(1,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_115.turnover_CSSML))
+residual.analysis(m5_115.turnover_CSSML)
+```
+
+## SARIMA(1,1,8)x(0,1,1)[12]
+
+```{r sarima-118}
+m5_118.turnover_ML <- Arima(y, order = c(1,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_118.turnover_ML))
+residual.analysis(m5_118.turnover_ML)
+
+m5_118.turnover_CSS <- Arima(y, order = c(1,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_118.turnover_CSS))
+residual.analysis(m5_118.turnover_CSS)
+
+m5_118.turnover_CSSML <- Arima(y, order = c(1,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_118.turnover_CSSML))
+residual.analysis(m5_118.turnover_CSSML)
+```
+
+## SARIMA(4,1,8)x(0,1,1)[12]
+
+```{r sarima-418}
+m5_418.turnover_ML <- Arima(y, order = c(4,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_418.turnover_ML))
+residual.analysis(m5_418.turnover_ML)
+
+m5_418.turnover_CSS <- Arima(y, order = c(4,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_418.turnover_CSS))
+residual.analysis(m5_418.turnover_CSS)
+
+m5_418.turnover_CSSML <- Arima(y, order = c(4,1,8), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_418.turnover_CSSML))
+residual.analysis(m5_418.turnover_CSSML)
+```
+
+## SARIMA(4,1,4)x(0,1,1)[12]
+
+```{r sarima-414}
+m5_414.turnover_ML <- Arima(y, order = c(4,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_414.turnover_ML))
+residual.analysis(m5_414.turnover_ML)
+
+m5_414.turnover_CSS <- Arima(y, order = c(4,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_414.turnover_CSS))
+residual.analysis(m5_414.turnover_CSS)
+
+m5_414.turnover_CSSML <- Arima(y, order = c(4,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_414.turnover_CSSML))
+residual.analysis(m5_414.turnover_CSSML)
+```
+
+# Initial Model Comparison
+
+```{r initial-model-comparison}
+sc.AIC <- AIC(
+  m5_014.turnover_ML,
+  m5_015.turnover_ML,
+  m5_114.turnover_ML,
+  m5_115.turnover_ML,
+  m5_118.turnover_ML,
+  m5_418.turnover_ML,
+  m5_414.turnover_ML
+)
+
+sc.BIC <- BIC(
+  m5_014.turnover_ML,
+  m5_015.turnover_ML,
+  m5_114.turnover_ML,
+  m5_115.turnover_ML,
+  m5_118.turnover_ML,
+  m5_418.turnover_ML,
+  m5_414.turnover_ML
+)
+
+sort.score(sc.AIC, score = "aic")
+sort.score(sc.BIC, score = "bic")
+
+Sm5_014 <- accuracy(m5_014.turnover_ML)[1:7]
+Sm5_015 <- accuracy(m5_015.turnover_ML)[1:7]
+Sm5_114 <- accuracy(m5_114.turnover_ML)[1:7]
+Sm5_115 <- accuracy(m5_115.turnover_ML)[1:7]
+Sm5_118 <- accuracy(m5_118.turnover_ML)[1:7]
+Sm5_418 <- accuracy(m5_418.turnover_ML)[1:7]
+Sm5_414 <- accuracy(m5_414.turnover_ML)[1:7]
+
+df.Smodels.initial <- data.frame(
+  rbind(Sm5_014, Sm5_015, Sm5_114, Sm5_115, Sm5_118, Sm5_418, Sm5_414)
+)
+
+colnames(df.Smodels.initial) <- c("ME", "RMSE", "MAE", "MPE", "MAPE", "MASE", "ACF1")
+rownames(df.Smodels.initial) <- c(
+  "SARIMA(0,1,4)x(0,1,1)_12",
+  "SARIMA(0,1,5)x(0,1,1)_12",
+  "SARIMA(1,1,4)x(0,1,1)_12",
+  "SARIMA(1,1,5)x(0,1,1)_12",
+  "SARIMA(1,1,8)x(0,1,1)_12",
+  "SARIMA(4,1,8)x(0,1,1)_12",
+  "SARIMA(4,1,4)x(0,1,1)_12"
+)
+
+round(df.Smodels.initial, 3)
+```
+
+Among the initial seven models, SARIMA(4,1,4)x(0,1,1)[12] is identified as the strongest starting model based on the combined evidence from coefficient significance, AIC, BIC, accuracy measures and residual diagnostics.
+
+# Overfitting Exploration Stage 1
+
+To examine whether the initial best model can be improved, overfitting is first applied to SARIMA(4,1,4)x(0,1,1)[12] by increasing either the AR or MA order by one. The two extended models are:
+
+- SARIMA(5,1,4)x(0,1,1)[12]
+- SARIMA(4,1,5)x(0,1,1)[12]
+
+## SARIMA(5,1,4)x(0,1,1)[12]
+
+```{r overfit-stage-1-514}
+m5_514.turnover_ML <- Arima(y, order = c(5,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_514.turnover_ML))
+residual.analysis(m5_514.turnover_ML)
+
+m5_514.turnover_CSS <- Arima(y, order = c(5,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_514.turnover_CSS))
+residual.analysis(m5_514.turnover_CSS)
+
+m5_514.turnover_CSSML <- Arima(y, order = c(5,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_514.turnover_CSSML))
+residual.analysis(m5_514.turnover_CSSML)
+```
+
+## SARIMA(4,1,5)x(0,1,1)[12]
+
+```{r overfit-stage-1-415}
+m5_415.turnover_ML <- Arima(y, order = c(4,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_415.turnover_ML))
+residual.analysis(m5_415.turnover_ML)
+
+m5_415.turnover_CSS <- Arima(y, order = c(4,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_415.turnover_CSS))
+residual.analysis(m5_415.turnover_CSS)
+
+m5_415.turnover_CSSML <- Arima(y, order = c(4,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_415.turnover_CSSML))
+residual.analysis(m5_415.turnover_CSSML)
+```
+
+```{r overfit-stage-1-comparison}
+sc.AIC <- AIC(
+  m5_414.turnover_ML, m5_514.turnover_ML, m5_415.turnover_ML
+)
+
+sc.BIC <- BIC(
+  m5_414.turnover_ML, m5_514.turnover_ML, m5_415.turnover_ML
+)
+
+sort.score(sc.AIC, score = "aic")
+sort.score(sc.BIC, score = "bic")
+
+Sm5_514 <- accuracy(m5_514.turnover_ML)[1:7]
+Sm5_415 <- accuracy(m5_415.turnover_ML)[1:7]
+
+df.Smodels.stage1 <- data.frame(
+  rbind(Sm5_414, Sm5_514, Sm5_415)
+)
+
+colnames(df.Smodels.stage1) <- c("ME", "RMSE", "MAE", "MPE", "MAPE", "MASE", "ACF1")
+rownames(df.Smodels.stage1) <- c(
+  "SARIMA(4,1,4)x(0,1,1)_12",
+  "SARIMA(5,1,4)x(0,1,1)_12",
+  "SARIMA(4,1,5)x(0,1,1)_12"
+)
+
+round(df.Smodels.stage1, 3)
+```
+
+After Stage 1 comparison, SARIMA(5,1,4)x(0,1,1)[12] provides better overall performance than SARIMA(4,1,5)x(0,1,1)[12].
+
+# Overfitting Exploration Stage 2
+
+A second overfitting check is then conducted by extending SARIMA(5,1,4)x(0,1,1)[12] to:
+
+- SARIMA(6,1,4)x(0,1,1)[12]
+- SARIMA(5,1,5)x(0,1,1)[12]
+
+## SARIMA(6,1,4)x(0,1,1)[12]
+
+```{r overfit-stage-2-614}
+m5_614.turnover_ML <- Arima(y, order = c(6,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_614.turnover_ML))
+residual.analysis(m5_614.turnover_ML)
+
+m5_614.turnover_CSS <- Arima(y, order = c(6,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_614.turnover_CSS))
+residual.analysis(m5_614.turnover_CSS)
+
+m5_614.turnover_CSSML <- Arima(y, order = c(6,1,4), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_614.turnover_CSSML))
+residual.analysis(m5_614.turnover_CSSML)
+```
+
+## SARIMA(5,1,5)x(0,1,1)[12]
+
+```{r overfit-stage-2-515}
+m5_515.turnover_ML <- Arima(y, order = c(5,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "ML")
+print(coeftest(m5_515.turnover_ML))
+residual.analysis(m5_515.turnover_ML)
+
+m5_515.turnover_CSS <- Arima(y, order = c(5,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS")
+print(coeftest(m5_515.turnover_CSS))
+residual.analysis(m5_515.turnover_CSS)
+
+m5_515.turnover_CSSML <- Arima(y, order = c(5,1,5), seasonal = list(order = c(0,1,1), period = 12), method = "CSS-ML")
+print(coeftest(m5_515.turnover_CSSML))
+residual.analysis(m5_515.turnover_CSSML)
+```
+
+```{r overfit-stage-2-comparison}
+sc.AIC <- AIC(
+  m5_414.turnover_ML, m5_514.turnover_ML,
+  m5_614.turnover_ML, m5_515.turnover_ML
+)
+
+sc.BIC <- BIC(
+  m5_414.turnover_ML, m5_514.turnover_ML,
+  m5_614.turnover_ML, m5_515.turnover_ML
+)
+
+sort.score(sc.AIC, score = "aic")
+sort.score(sc.BIC, score = "bic")
+
+Sm5_614 <- accuracy(m5_614.turnover_ML)[1:7]
+Sm5_515 <- accuracy(m5_515.turnover_ML)[1:7]
+
+df.Smodels.final <- data.frame(
+  rbind(Sm5_414, Sm5_514, Sm5_614, Sm5_515)
+)
+
+colnames(df.Smodels.final) <- c("ME", "RMSE", "MAE", "MPE", "MAPE", "MASE", "ACF1")
+rownames(df.Smodels.final) <- c(
+  "SARIMA(4,1,4)x(0,1,1)_12",
+  "SARIMA(5,1,4)x(0,1,1)_12",
+  "SARIMA(6,1,4)x(0,1,1)_12",
+  "SARIMA(5,1,5)x(0,1,1)_12"
+)
+
+round(df.Smodels.final, 3)
+```
+
+The higher-order models in Stage 2 do not provide meaningful improvement and introduce additional complexity. Therefore, SARIMA(5,1,4)x(0,1,1)[12] is selected as the final model.
+
+# Final Selected Model
+
+The final selected model is SARIMA(5,1,4)x(0,1,1)[12] with CSS-ML estimation.
+
+```{r final-model}
+final_model <- m5_514.turnover_ML
+final_model2 <- m5_514.turnover_CSS
+
+print(coeftest(final_model))
+residual.analysis(final_model)
+```
+
+# Forecasting
+
+The final selected model is used to forecast Victoria retail turnover for the next 10 months.
+
+```{r forecast-final-model}
+preds_final <- forecast(final_model, h = 10)
+preds_final
+preds_final2 <- forecast(final_model2, h = 10)
+preds_final2
+
+plot(preds_final,
+     main = "Ten-Month Forecast from SARIMA(5,1,4)x(0,1,1)[12] - ML",
+     ylab = "Retail Turnover",
+     xlab = "Year")
+
+lines(fitted(final_model), col = "blue", lwd = 2)
+
+legend("topleft",
+       lty = 1,
+       pch = 1,
+       col = c("blue", "black"),
+       text.width = 2,
+       c("Fitted Values", "Observed and Forecasted Values"))
+
+plot(preds_final2,
+     main = "Ten-Month Forecast from SARIMA(5,1,4)x(0,1,1)[12] - CSS",
+     ylab = "Retail Turnover",
+     xlab = "Year")
+
+lines(fitted(final_model2), col = "blue", lwd = 2)
+
+legend("topleft",
+       lty = 1,
+       pch = 1,
+       col = c("blue", "black"),
+       text.width = 2,
+       c("Fitted Values", "Observed and Forecasted Values"))
+```
+
+```{r forecast-table}
+forecast_table <- data.frame(
+  Month = seq(as.Date("2025-01-01"), by = "month", length.out = 10),
+  Forecast = as.numeric(preds_final$mean),
+  Lower_80 = as.numeric(preds_final$lower[,1]),
+  Upper_80 = as.numeric(preds_final$upper[,1]),
+  Lower_95 = as.numeric(preds_final$lower[,2]),
+  Upper_95 = as.numeric(preds_final$upper[,2])
+)
+
+forecast_table_print <- forecast_table
+
+forecast_table_print[, -1] <- round(forecast_table_print[, -1], 3)
+
+kable(forecast_table_print,
+      caption = "Ten-Month Forecasts for Victoria Retail Turnover")
+```
+
+# Discussion
+
+The modelling process indicates that Victoria retail turnover contains both trend and strong annual seasonality. Seasonal differencing was required to remove the annual seasonal pattern, while first differencing was needed to remove the remaining trend. The EACF and BIC search were then used to identify reasonable ARMA orders for the differenced series.
+
+The initial model comparison suggested SARIMA(4,1,4)x(0,1,1)[12] as the strongest candidate among the first seven models. Overfitting exploration then showed that SARIMA(5,1,4)x(0,1,1)[12] improved model performance, while further increases to SARIMA(6,1,4)x(0,1,1)[12] and SARIMA(5,1,5)x(0,1,1)[12] did not provide meaningful improvements. Therefore, SARIMA(5,1,4)x(0,1,1)[12] estimated using CSS-ML was selected as the final forecasting model.
+
+# Conclusion
+
+This project applied SARIMA modelling to monthly Victoria retail turnover from January 2015 to December 2024. The final model selected was SARIMA(5,1,4)x(0,1,1)[12] using CSS-ML estimation. This model was selected after a structured process involving visual analysis, stationarity checks, seasonal differencing, EACF and BIC-based model identification, coefficient evaluation, residual diagnostics and overfitting checks.
+
+The final model was then used to produce 10-month-ahead forecasts for Victoria retail turnover.
+
+# AI Tool Usage Declaration
+
+Generative AI was used to assist with report structuring, code organisation, wording improvement and interpretation drafting. All statistical results, model outputs, diagnostic checks and final interpretations were verified by running the R code and checking the outputs manually. The final model selection was based on the observed R outputs, including coefficient significance, AIC, BIC, accuracy measures and residual diagnostics.
+
