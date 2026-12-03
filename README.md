@@ -112,4 +112,4 @@ Each member's contribution is listed as one third in the report.
 
 ## License
 
-This project is released under the [MIT License](LICENSE). The data file comes from the Australian Bureau of Statistics; check the source's own terms before reusing it.
+This project is released under the [MIT License](LICENSE).
