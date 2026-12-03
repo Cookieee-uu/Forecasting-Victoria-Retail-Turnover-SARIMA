@@ -74,10 +74,10 @@ install.packages(c("dplyr", "magrittr", "readr", "tidyverse", "tidyr", "ggplot2"
 **R Markdown report.** `VIC_Retail_Turnover_Final_Report.Rmd` currently reads the data from an absolute path on the original author's machine:
 
 ```r
-read_csv("~/Desktop/Time Series Ana/Asm 3/Turnover_Victoria_Total_Industry.csv")
+read_csv("Turnover_Victoria_Total_Industry.csv")
 ```
 
-Change this line to `read_csv("Turnover_Victoria_Total_Industry.csv")`, then render the report from the project folder:
+Then render the report from the project folder:
 
 ```r
 rmarkdown::render("VIC_Retail_Turnover_Final_Report.Rmd")
