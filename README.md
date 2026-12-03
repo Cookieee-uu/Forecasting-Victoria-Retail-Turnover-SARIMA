@@ -90,12 +90,15 @@ rmarkdown::render("VIC_Retail_Turnover_Final_Report.Rmd")
 ├── README.md
 ├── LICENSE
 ├── .gitignore
-├── Turnover_Victoria_Total_Industry.csv                      # monthly data, Jan-2015 to Dec-2024
-├── TS_A3_code-2.R                                            # analysis script
-├── VIC_Retail_Turnover_Final_Report.Rmd                      # R Markdown source of the report
-├── VIC_Retail_Turnover_Final_Report.html                     # rendered HTML report
-├── MATH1318_VIC_TurnoverRetail_final report.docx             # final report (Word)
-└── Forecasting Victoria Retail Turnover Using SARIMA Models.pdf  # PDF report (dated 26 May 2026)
+├── data/
+│   └── Turnover_Victoria_Total_Industry.csv                  # monthly data, Jan-2015 to Dec-2024
+├── code/
+│   └── TS_A3_code-2.R                                        # analysis script
+└── report/
+    ├── VIC_Retail_Turnover_Final_Report.Rmd                  # R Markdown source of the report
+    ├── VIC_Retail_Turnover_Final_Report.html                 # rendered HTML report
+    ├── MATH1318_VIC_TurnoverRetail_final report.docx         # final report (Word)
+    └── Forecasting Victoria Retail Turnover Using SARIMA Models.pdf  # PDF report (dated 26 May 2026)
 ```
 
 ## Authors
